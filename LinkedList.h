@@ -22,6 +22,10 @@ public:
     // Constructor: empty list
     LinkedList() : head(nullptr), size_(0) {}
 
+    // This list owns its nodes. Disable accidental shallow copies.
+    LinkedList(const LinkedList&) = delete;
+    LinkedList& operator=(const LinkedList&) = delete;
+
     // Destructor: walk the list and free every node
     ~LinkedList() {
         Node* curr = head;

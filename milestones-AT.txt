@@ -1,0 +1,32 @@
+INDIVIDUAL MILESTONE RUBRIC - ANDREW THOMAS
+Project: Text Adventure
+
+These are my proposed responsibilities for new final-project work.
+Existing COSC 202 functionality is excluded.
+
+1. Compilable generation prototype - 6 points
+   Implement seeded iterative randomized DFS that produces a connected room
+   graph and a working demonstration.
+
+2. Playable generated dungeon - 10 points
+   Integrate generated rooms, guarantee key-before-lock access and
+   boss-before-exit progression, and verify a winning strategy.
+
+3. BFS enemy pursuit - 8 points
+   Implement shortest routes, one-step pursuit turns, locked-room and
+   occupied-destination handling, and combat integration.
+
+4. Alternative algorithm and evaluation - 6 points
+   Implement Dijkstra and compare it with BFS using identical graphs,
+   execution time, vertices explored, and path length. Explain results and
+   limitations.
+
+5. Integration and validation - 6 points
+   Test generation and pursuit with movement, inventory, locking, combat,
+   win/loss, and undo across multiple seeds.
+
+6. Documentation and demonstration - 4 points
+   Document original versus new code, results, actual work sessions, and
+   revisions; commit to the shared repository and demonstrate progress to a TA.
+
+TOTAL: 40 POINTS

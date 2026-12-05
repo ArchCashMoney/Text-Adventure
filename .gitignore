@@ -1,0 +1,9 @@
+build/
+build-*/
+__pycache__/
+.DS_Store
+*.o
+dungeon
+dungeon-save.txt
+*.save
+.dungeon-save-*/

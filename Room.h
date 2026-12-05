@@ -29,6 +29,15 @@ struct Room {
     // Tracks whether the player has visited; could be used for short descriptions
     bool visited;
 
+    // Final-project additions: weighted paths, floor-specific locks, roaming
+    // behavior, and one-use safe camps. Existing rooms keep unit movement cost.
+    int terrainCost = 1;
+    int floor = 1;
+    std::string requiredKey = "iron key";
+    std::string enemyBehavior = "stationary";
+    bool camp = false;
+    bool rested = false;
+
     // Default constructor
     Room()
         : enemyHP(0), enemyAttack(0), locked(false), visited(false) {}

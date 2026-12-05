@@ -1,38 +1,43 @@
-// Game.cpp  —  Implementation of the Game class
-// Builds the dungeon graph and runs the main command loop.
-
 #include "Game.h"
+#include "Pathfinding.h"
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cctype>
 #include <iostream>
 #include <sstream>
-#include <algorithm>
-#include <cctype>
+#include <stdexcept>
+#include <utility>
+#include <vector>
 
-// Constructor: set up player and populate the dungeon
-Game::Game()
-    : currentRoom("Cave Entrance"),
-      playerHP(100), playerAttack(10),
-      hasWeapon(false), gameOver(false), won(false)
-{
-    buildWorld();
+namespace {
+const std::array<const char*, 6> directions{{"north", "east", "south", "west", "up", "down"}};
+
+std::string trim(const std::string& text) {
+    auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
 }
 
-// buildWorld: Create every room and wire them together as a graph.
-//
-// Dungeon layout:
-//
-//   [Cave Entrance] --east--> [Dim Corridor] --north--> [Armory]
-//                                  |
-//                                south
-//                                  |
-//                          [Ancient Library]
-//                                  |
-//                    (east from Dim Corridor)
-//                                  |
-//                           [Stone Gate] --east--> [Dragon's Lair]
-//                                                        |
-//                                                      north
-//                                                        |
-//                                                   [Treasury]  <- WIN
+
+}
+
+Game::Game(std::uint32_t seed, int width, int height, bool classic,
+           const GenerationOptions& options, const std::string& pathfinding)
+    : currentRoom("Cave Entrance"), procedural(!classic), dungeonSeed(seed),
+      searchAlgorithm(pathfinding),
+      generationAlgorithm(classic ? "classic" :
+          (options.algorithm == GenerationAlgorithm::Prim ? "prim" : "dfs")) {
+    if (pathfinding != "bfs" && pathfinding != "dijkstra")
+        throw std::invalid_argument("Pathfinding must be bfs or dijkstra.");
+    if (classic) buildWorld();
+    else {
+        auto dungeon = generateDungeon(width, height, seed, options);
+        rooms = std::move(dungeon.rooms);
+        currentRoom = dungeon.startRoom;
+        exitRoom = dungeon.exitRoom;
+    }
+}
 
 void Game::buildWorld() {
 
@@ -105,309 +110,360 @@ void Game::buildWorld() {
     rooms["Treasury"]        = treasury;
 }
 
-// run: Main game loop — print banner, show starting room, then read input
 void Game::run() {
     printBanner();
-    cmdLook();  // describe the starting room
-
+    cmdLook();
     std::string line;
     while (!gameOver) {
         printSep();
         std::cout << "> ";
-        if (!std::getline(std::cin, line)) break;  // handle EOF (Ctrl+D)
-        if (!line.empty())
-            processCommand(line);
+        if (!std::getline(std::cin, line)) break;
+        if (!trim(line).empty()) processCommand(line);
     }
-
-    // Final message based on outcome
-    if (won)
-        std::cout << "\nThank you for playing!\n";
-    else if (playerHP <= 0)
-        std::cout << "\nYou have been slain. Game over.\n";
-    else
-        std::cout << "\nFarewell, adventurer.\n";
+    if (won) std::cout << "\nThank you for playing!\n";
+    else if (playerHP <= 0) std::cout << "\nYou have been slain. Game over.\n";
+    else std::cout << "\nFarewell, adventurer.\n";
 }
 
-// processCommand: Parse the verb (first word) and dispatch to a handler
 void Game::processCommand(const std::string& input) {
-    std::istringstream ss(toLower(input));
-    std::string verb;
-    ss >> verb;
-
-    // Everything after the verb becomes the argument
-    std::string arg;
-    std::getline(ss, arg);
-    if (!arg.empty() && arg[0] == ' ')
-        arg = arg.substr(1);  // strip leading space
-
-    // Dispatch to the appropriate command handler
-    if      (verb == "look"  || verb == "l")                  cmdLook();
-    else if (verb == "go"    || verb == "move")               cmdGo(arg);
-    else if (verb == "north" || verb == "n")                  cmdGo("north");
-    else if (verb == "south" || verb == "s")                  cmdGo("south");
-    else if (verb == "east"  || verb == "e")                  cmdGo("east");
-    else if (verb == "west"  || verb == "w")                  cmdGo("west");
-    else if (verb == "take"  || verb == "get" || verb == "pick") cmdTake(arg);
+    std::istringstream stream(input);
+    std::string verb, argument;
+    stream >> verb;
+    verb = toLower(verb);
+    std::getline(stream, argument);
+    argument = trim(argument);
+    argument = toLower(argument);
+    if (verb == "look" || verb == "l") cmdLook();
+    else if (verb == "go" || verb == "move") cmdGo(argument);
+    else if (verb == "north" || verb == "n") cmdGo("north");
+    else if (verb == "south" || verb == "s") cmdGo("south");
+    else if (verb == "east" || verb == "e") cmdGo("east");
+    else if (verb == "west" || verb == "w") cmdGo("west");
+    else if (verb == "up" || verb == "u") cmdGo("up");
+    else if (verb == "down" || verb == "d") cmdGo("down");
+    else if (verb == "take" || verb == "get" || verb == "pick") cmdTake(argument);
     else if (verb == "inventory" || verb == "inv" || verb == "i") cmdInventory();
-    else if (verb == "use")                                   cmdUse(arg);
+    else if (verb == "use") cmdUse(argument);
     else if (verb == "attack" || verb == "fight" || verb == "a") cmdAttack();
-    else if (verb == "undo"  || verb == "back")               cmdUndo();
-    else if (verb == "stats" || verb == "status")             cmdStats();
-    else if (verb == "help"  || verb == "h" || verb == "?")   cmdHelp();
-    else if (verb == "quit"  || verb == "exit" || verb == "q") {
-        std::cout << "Giving up so soon? Farewell, adventurer.\n";
-        gameOver = true;
-    }
-    else {
-        std::cout << "Unknown command: '" << verb
-                  << "'. Type 'help' for a list of commands.\n";
-    }
+    else if (verb == "undo" || verb == "back") cmdUndo();
+    else if (verb == "stats" || verb == "status") cmdStats();
+    else if (verb == "help" || verb == "h" || verb == "?") cmdHelp();
+    else if (verb == "wait") cmdWait();
+    else if (verb == "map") cmdMap();
+    else if (verb == "rest") cmdRest();
+    else if (verb == "compare") cmdCompare();
+    else if (verb == "pathfinding") cmdPathfinding(argument);
+    else if (verb == "quit" || verb == "exit" || verb == "q") gameOver = true;
+    else std::cout << "Unknown command: '" << verb << "'. Type 'help' for a list of commands.\n";
 }
 
-// cmdLook: Print the name, description, items, enemy, and exits
 void Game::cmdLook() {
-    Room& r = rooms[currentRoom];
-
-    std::cout << "\n=== " << r.name << " ===\n";
-    std::cout << r.description << "\n";
-
-    // Show items on the floor
-    if (!r.items.empty()) {
+    Room& room = rooms.at(currentRoom);
+    room.visited = true;
+    std::cout << "\n=== " << room.name << " ===\n" << room.description << '\n';
+    if (procedural) std::cout << "Floor " << room.floor << " | Terrain cost: " << room.terrainCost << '\n';
+    if (!room.items.empty()) {
         std::cout << "\nItems here:\n";
-        for (const auto& item : r.items)
-            std::cout << "  - " << item << "\n";
+        for (const auto& item : room.items) std::cout << "  - " << item << '\n';
     }
-
-    // Show a live enemy (dead enemies have been cleared from the room)
-    if (!r.enemy.empty() && r.enemyHP > 0)
-        std::cout << "\n[!] " << r.enemy << " is here! (HP: " << r.enemyHP << ")\n";
-
-    // List available exits
+    if (!room.enemy.empty() && room.enemyHP > 0)
+        std::cout << "\n[!] " << room.enemy << " is here! (HP: " << room.enemyHP << ")\n";
+    if (room.camp) std::cout << (room.rested ? "This camp has already been used.\n" : "A safe camp is here; rest once to restore your health.\n");
     std::cout << "\nExits: ";
-    for (const auto& exit : r.exits)
-        std::cout << exit.first << "  ";
-    std::cout << "\n";
-
-    r.visited = true;  // mark the room as visited
+    for (const auto* direction : directions)
+        if (room.exits.count(direction)) std::cout << direction << "  ";
+    std::cout << '\n';
 }
 
-// cmdGo: Move the player in the given direction (graph traversal)
-void Game::cmdGo(const std::string& dir) {
-    if (dir.empty()) {
-        std::cout << "Go where? Specify a direction (north, south, east, west).\n";
+bool Game::unlock(Room& room) {
+    if (!room.locked) return true;
+    if (!inventory.contains(room.requiredKey)) {
+        std::cout << "The gate is locked. You need the " << room.requiredKey << " to open it.\n";
+        return false;
+    }
+    std::cout << "You use the " << room.requiredKey << ". The gate swings open!\n";
+    room.locked = false;
+    return true;
+}
+
+void Game::cmdGo(const std::string& direction) {
+    Room& room = rooms.at(currentRoom);
+    if (direction.empty()) {
+        std::cout << "Go where? Specify north, south, east, west, up, or down.\n";
         return;
     }
-
-    Room& current = rooms[currentRoom];
-
-    // Check the adjacency list for this direction
-    if (current.exits.find(dir) == current.exits.end()) {
-        std::cout << "You can't go " << dir << " from here.\n";
+    auto edge = room.exits.find(direction);
+    if (edge == room.exits.end()) {
+        std::cout << "You can't go " << direction << " from here.\n";
         return;
     }
-
-    // A live enemy blocks movement out of the room
-    if (!current.enemy.empty() && current.enemyHP > 0) {
-        std::cout << "The " << current.enemy
-                  << " blocks your way! Defeat it before moving on.\n";
+    if (!room.enemy.empty() && room.enemyHP > 0) {
+        std::cout << "The " << room.enemy << " blocks your way! Defeat it before moving on.\n";
         return;
     }
-
-    std::string nextName = current.exits.at(dir);
-    Room& next = rooms[nextName];
-
-    // Handle locked rooms — consume the key on first use
-    if (next.locked) {
-        if (inventory.contains("iron key")) {
-            std::cout << "You use the iron key. The gate swings open!\n";
-            next.locked = false;   // room is now permanently unlocked
-        } else {
-            std::cout << "The gate is locked. You need an iron key to open it.\n";
-            return;
-        }
-    }
-
-    // Push current room onto the history stack before moving (enables undo)
+    Room& destination = rooms.at(edge->second);
+    if (!unlock(destination)) return;
     moveHistory.push(currentRoom);
-
-    // Traverse the graph edge — move to the new room
-    currentRoom = nextName;
+    currentRoom = destination.name;
+    ++turn;
     cmdLook();
-
-    // Check win condition
-    if (currentRoom == "Treasury") {
+    if (currentRoom == exitRoom) {
         won = true;
         gameOver = true;
-    }
+    } else advanceEnemies();
 }
 
-// cmdTake: Pick up a named item from the current room's floor
 void Game::cmdTake(const std::string& item) {
-    if (item.empty()) {
-        std::cout << "Take what? Specify an item name.\n";
-        return;
-    }
-
-    Room& r = rooms[currentRoom];
-
-    // Search room's item list for a case-insensitive match
-    for (auto it = r.items.begin(); it != r.items.end(); ++it) {
-        if (toLower(*it) == item) {
-            // Add to the linked list inventory
-            inventory.add(*it);
-            std::cout << "You pick up the " << *it << ".\n";
-
-            // Equipping the sword increases player attack stat
-            if (*it == "iron sword") {
-                hasWeapon    = true;
-                playerAttack = 20;
-                std::cout << "You equip the iron sword! Attack increased to "
-                          << playerAttack << ".\n";
-            }
-
-            r.items.erase(it);  // remove from the room
-            return;
+    if (item.empty()) { std::cout << "Take what? Specify an item name.\n"; return; }
+    Room& room = rooms.at(currentRoom);
+    for (auto it = room.items.begin(); it != room.items.end(); ++it) {
+        if (toLower(*it) != item) continue;
+        const std::string name = *it;
+        inventory.add(name);
+        std::cout << "You pick up the " << name << ".\n";
+        int attack = name == "iron sword" ? 20 : name == "steel sword" ? 25 : name == "enchanted sword" ? 30 : 0;
+        if (attack > playerAttack) {
+            playerAttack = attack;
+            hasWeapon = true;
+            std::cout << "You equip the " << name << "! Attack increased to " << playerAttack << ".\n";
         }
+        if (name == "leather armor") {
+            armor = std::max(armor, 2);
+            std::cout << "You equip leather armor. Incoming damage is reduced by 2.\n";
+        }
+        room.items.erase(it);
+        return;
     }
     std::cout << "There is no '" << item << "' here.\n";
 }
 
-// cmdInventory: Display all items in the linked list
 void Game::cmdInventory() {
     std::cout << "\nInventory:\n";
-    inventory.print();  // traverses the linked list from head to tail
+    inventory.print();
 }
- 
-// cmdUse: Use a consumable or inspect a held item
+
 void Game::cmdUse(const std::string& item) {
-    if (item.empty()) {
-        std::cout << "Use what?\n";
-        return;
-    }
-
-    // Ensure the player actually has the item (O(n) linked list search)
-    if (!inventory.contains(item)) {
-        std::cout << "You don't have '" << item << "' in your inventory.\n";
-        return;
-    }
-
-    if (item == "health potion") {
-        // Cap HP at 100
+    if (item.empty()) { std::cout << "Use what?\n"; return; }
+    if (!inventory.contains(item)) { std::cout << "You don't have '" << item << "' in your inventory.\n"; return; }
+    if (item == "health potion" || item == "greater health potion") {
         int before = playerHP;
-        playerHP = std::min(100, playerHP + 40);
-        inventory.remove("health potion");  // consumed — remove from linked list
-        std::cout << "You drink the health potion. HP: "
-                  << before << " -> " << playerHP << ".\n";
-    }
-    else if (item == "torch") {
-        std::cout << "You hold the torch aloft. The shadows retreat slightly.\n";
-    }
-    else if (item == "iron key") {
-        std::cout << "This key looks like it fits a large gate to the east.\n";
-    }
-    else if (item == "iron sword") {
-        std::cout << "You're already wielding the iron sword (attack: "
-                  << playerAttack << ").\n";
-    }
-    else {
-        std::cout << "You can't figure out how to use that here.\n";
-    }
+        playerHP = std::min(100, playerHP + (item == "health potion" ? 40 : 70));
+        inventory.remove(item);
+        std::cout << "You drink the " << item << ". HP: " << before << " -> " << playerHP << ".\n";
+    } else if (item == "torch") std::cout << "You hold the torch aloft. The shadows retreat slightly.\n";
+    else if (item.find("key") != std::string::npos) std::cout << "This key opens its matching Stone Gate automatically when you enter.\n";
+    else if (item.find("sword") != std::string::npos || item == "leather armor") std::cout << "Your best equipment is already equipped.\n";
+    else std::cout << "You can't figure out how to use that here.\n";
 }
- 
-// cmdAttack: Fight the enemy in the current room (round-based combat)
+
 void Game::cmdAttack() {
-    Room& r = rooms[currentRoom];
-
-    // Check there is a living enemy to fight
-    if (r.enemy.empty() || r.enemyHP <= 0) {
-        std::cout << "There is nothing to attack here.\n";
+    Room& room = rooms.at(currentRoom);
+    if (room.enemy.empty() || room.enemyHP <= 0) { std::cout << "There is nothing to attack here.\n"; return; }
+    room.enemyHP = std::max(0, room.enemyHP - playerAttack);
+    std::cout << "You strike the " << room.enemy << " for " << playerAttack << " damage!";
+    if (room.enemyHP == 0) {
+        std::cout << "\nThe " << room.enemy << " collapses! The path is clear.\n";
+        room.enemy.clear();
+        room.enemyAttack = 0;
+        room.enemyBehavior = "stationary";
         return;
     }
-
-    // Player's turn — deal damage to the enemy
-    r.enemyHP -= playerAttack;
-    std::cout << "You strike the " << r.enemy << " for "
-              << playerAttack << " damage!";
-
-    if (r.enemyHP <= 0) {
-        // Enemy defeated — clear it from the room
-        std::cout << "\nThe " << r.enemy << " collapses! The path is clear.\n";
-        r.enemy = "";
-        return;
-    }
-    std::cout << " (" << r.enemy << " HP: " << r.enemyHP << ")\n";
-
-    // Enemy's counter-attack
-    playerHP -= r.enemyAttack;
-    std::cout << "The " << r.enemy << " hits you for "
-              << r.enemyAttack << " damage! (Your HP: " << playerHP << ")\n";
-
-    // Check if the player has died
-    if (playerHP <= 0) {
-        std::cout << "\nYou collapse to the ground...\n";
-        gameOver = true;
-    }
+    std::cout << " (HP: " << room.enemyHP << ")\n";
+    int damage = std::max(1, room.enemyAttack - armor);
+    playerHP = std::max(0, playerHP - damage);
+    std::cout << "The " << room.enemy << " hits you for " << damage << " damage! (Your HP: " << playerHP << ")\n";
+    if (playerHP == 0) { gameOver = true; std::cout << "\nYou collapse to the ground...\n"; }
 }
 
-// cmdUndo: Pop the move history stack to backtrack one room
-//          DS #3 in action — O(1) pop from the stack
 void Game::cmdUndo() {
-    if (moveHistory.empty()) {
-        std::cout << "Nothing to undo — you haven't moved yet.\n";
+    if (moveHistory.empty()) { std::cout << "Nothing to undo - you haven't moved yet.\n"; return; }
+    const Room& room = rooms.at(currentRoom);
+    if (!room.enemy.empty() && room.enemyHP > 0) {
+        std::cout << "The " << room.enemy << " blocks your way! Defeat it before moving on.\n";
         return;
     }
-
-    // Retrieve and remove the last room from the stack
-    std::string prev = moveHistory.top();
+    const std::string previous = moveHistory.top();
+    bool connected = false;
+    for (const auto& exit : room.exits) if (exit.second == previous) connected = true;
+    if (!connected) { std::cout << "The previous route is no longer available.\n"; return; }
+    if (!unlock(rooms.at(previous))) return;
     moveHistory.pop();
-    currentRoom = prev;
+    currentRoom = previous;
+    ++turn;
     std::cout << "You backtrack to " << currentRoom << ".\n";
     cmdLook();
+    advanceEnemies();
 }
 
-// cmdStats: Display the player's current health and attack
+void Game::advanceEnemies() {
+    if (!procedural) return;
+    std::vector<std::string> sources;
+    for (const auto& entry : rooms)
+        if (!entry.second.enemy.empty() && entry.second.enemyHP > 0 &&
+            entry.second.enemyBehavior != "stationary") sources.push_back(entry.first);
+    std::sort(sources.begin(), sources.end());
+    const int playerFloor = rooms.at(currentRoom).floor;
+    for (const auto& source : sources) {
+        Room& from = rooms.at(source);
+        if (from.enemy.empty() || from.enemyHP <= 0 || from.floor != playerFloor || source == currentRoom) continue;
+        std::string next;
+        if (from.enemyBehavior == "pursue") {
+            // Treat other living enemies as obstacles, so a loop can provide
+            // a detour instead of leaving a pursuer stuck behind a guard.
+            std::unordered_map<std::string, Room> walkable;
+            for (const auto& entry : rooms)
+                if (entry.second.floor == playerFloor) walkable.emplace(entry);
+            for (auto& entry : walkable) {
+                for (auto edge = entry.second.exits.begin(); edge != entry.second.exits.end();) {
+                    auto destination = walkable.find(edge->second);
+                    const bool occupied = destination != walkable.end() &&
+                        !destination->second.enemy.empty() && destination->second.enemyHP > 0;
+                    if (destination == walkable.end() ||
+                        (occupied && edge->second != source && edge->second != currentRoom))
+                        edge = entry.second.exits.erase(edge);
+                    else ++edge;
+                }
+            }
+            const auto route = searchAlgorithm == "dijkstra"
+                ? dijkstraSearch(walkable, source, currentRoom) : breadthFirstSearch(walkable, source, currentRoom);
+            if (route.path.size() >= 2) next = route.path[1];
+        } else if (from.enemyBehavior == "patrol") {
+            std::vector<std::string> choices;
+            for (const auto* direction : directions) {
+                auto exit = from.exits.find(direction);
+                if (exit == from.exits.end()) continue;
+                const Room& candidate = rooms.at(exit->second);
+                if (candidate.floor == from.floor && !candidate.locked &&
+                    (candidate.enemy.empty() || candidate.enemyHP <= 0)) choices.push_back(candidate.name);
+            }
+            if (!choices.empty()) next = choices[static_cast<std::size_t>(turn % choices.size())];
+        }
+        if (next.empty()) continue;
+        Room& destination = rooms.at(next);
+        if (destination.floor != from.floor || destination.locked ||
+            (!destination.enemy.empty() && destination.enemyHP > 0)) continue;
+        std::string enemy = from.enemy;
+        destination.enemy = from.enemy;
+        destination.enemyHP = from.enemyHP;
+        destination.enemyAttack = from.enemyAttack;
+        destination.enemyBehavior = from.enemyBehavior;
+        from.enemy.clear();
+        from.enemyHP = 0;
+        from.enemyAttack = 0;
+        from.enemyBehavior = "stationary";
+        if (next == currentRoom)
+            std::cout << "\nThe " << enemy << " follows you into the room! Defeat it before moving on.\n";
+    }
+}
+
+void Game::cmdWait() {
+    std::cout << "You wait and listen to the dungeon.\n";
+    ++turn;
+    advanceEnemies();
+}
+
+void Game::cmdRest() {
+    Room& room = rooms.at(currentRoom);
+    if (!room.camp) { std::cout << "You can rest only at a camp.\n"; return; }
+    if (!room.enemy.empty() && room.enemyHP > 0) { std::cout << "Defeat the enemy before resting.\n"; return; }
+    if (room.rested) { std::cout << "This camp has already been used.\n"; return; }
+    if (playerHP == 100) { std::cout << "You are already at full health.\n"; return; }
+    room.rested = true;
+    playerHP = 100;
+    std::cout << "You rest at the camp. HP restored to 100.\n";
+}
+
 void Game::cmdStats() {
-    std::cout << "\n--- Player Stats ---\n";
-    std::cout << "  HP:     " << playerHP << " / 100\n";
-    std::cout << "  Attack: " << playerAttack;
-    if (hasWeapon) std::cout << "  (iron sword equipped)";
-    std::cout << "\n";
+    std::cout << "\n--- Player Stats ---\n  HP:     " << playerHP << " / 100\n  Attack: " << playerAttack;
+    if (hasWeapon) std::cout << "  (weapon equipped)";
+    std::cout << "\n  Armor: " << armor << "\n  Floor: " << rooms.at(currentRoom).floor
+              << "\n  Movement turns: " << turn << "\n  Pathfinding: " << searchAlgorithm << '\n';
 }
 
-// cmdHelp: Print the list of available commands
+void Game::cmdMap() const {
+    std::vector<std::string> known;
+    for (const auto& entry : rooms) if (entry.second.visited) known.push_back(entry.first);
+    std::sort(known.begin(), known.end(), [&](const std::string& a, const std::string& b) {
+        if (rooms.at(a).floor != rooms.at(b).floor) return rooms.at(a).floor < rooms.at(b).floor;
+        return a < b;
+    });
+    std::cout << "\n--- Discovered-room map (" << known.size() << '/' << rooms.size() << ") ---\n";
+    for (const auto& name : known) {
+        const Room& room = rooms.at(name);
+        std::cout << (name == currentRoom ? "* " : "  ") << "[Floor " << room.floor << "] " << name << '\n';
+        for (const auto* direction : directions) {
+            auto edge = room.exits.find(direction);
+            if (edge == room.exits.end()) continue;
+            const Room& destination = rooms.at(edge->second);
+            std::cout << "    " << direction << " -> " << (destination.visited ? destination.name : "?");
+            if (destination.locked) std::cout << " [locked]";
+            std::cout << '\n';
+        }
+    }
+    std::cout << "* marks your current room. ? marks an unexplored passage.\n";
+}
+
+void Game::cmdCompare() const {
+    auto timed = [&](const char* name, bool dijkstra) {
+        auto start = std::chrono::steady_clock::now();
+        auto route = dijkstra ? dijkstraSearch(rooms, currentRoom, exitRoom, false)
+                              : breadthFirstSearch(rooms, currentRoom, exitRoom, false);
+        double elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+        std::cout << name << ": ";
+        if (route.path.empty()) std::cout << "no route\n";
+        else std::cout << route.path.size() - 1 << " edges, cost " << route.totalCost
+                       << ", " << route.verticesExplored << " rooms explored, " << elapsed << " us\n";
+    };
+    std::cout << "\nRoutes from here to the final Treasury, assuming all gates are open:\n";
+    timed("BFS", false);
+    timed("Dijkstra", true);
+    std::cout << "BFS minimizes edge count; Dijkstra minimizes terrain cost.\n";
+}
+
+void Game::cmdPathfinding(const std::string& algorithm) {
+    if (algorithm.empty()) { std::cout << "Enemy pathfinding: " << searchAlgorithm << '\n'; return; }
+    if (algorithm != "bfs" && algorithm != "dijkstra") { std::cout << "Choose pathfinding bfs or pathfinding dijkstra.\n"; return; }
+    searchAlgorithm = algorithm;
+    std::cout << "Enemy pathfinding set to " << searchAlgorithm << ".\n";
+}
+
 void Game::cmdHelp() {
     std::cout << "\n--- Commands ---\n"
-              << "  look / l              - Describe the current room\n"
-              << "  go [dir] / n/s/e/w    - Move in a direction\n"
-              << "  take [item]           - Pick up an item\n"
-              << "  inventory / inv / i   - Show your inventory\n"
-              << "  use [item]            - Use an item from inventory\n"
-              << "  attack / fight / a    - Attack the enemy in this room\n"
-              << "  undo / back           - Backtrack to the previous room\n"
-              << "  stats                 - Show HP and attack power\n"
-              << "  help / ?              - Show this help text\n"
-              << "  quit / q              - Exit the game\n";
+              << "  look / l                   - Describe the room\n"
+              << "  go [direction] / n/s/e/w/u/d - Move through a passage or stairs\n"
+              << "  take [item]                - Pick up an item; equip upgrades automatically\n"
+              << "  inventory / inv / i        - Show inventory\n"
+              << "  use [item]                 - Drink a potion or inspect an item\n"
+              << "  attack / fight / a         - Fight the enemy in this room\n"
+              << "  undo / back                - Backtrack one move (blocked during combat)\n"
+              << "  wait                       - Let roaming enemies move one step\n"
+              << "  rest                       - Restore health once per safe camp\n"
+              << "  map                        - Show discovered rooms and passages\n"
+              << "  stats                      - Show health, equipment, floor, and turn count\n"
+              << "  pathfinding [bfs|dijkstra]  - Choose enemy route algorithm\n"
+              << "  compare                    - Compare routes to the final Treasury\n"
+              << "  help / h / ?               - Show commands\n"
+              << "  quit / q                   - Leave the game\n";
+    if (procedural)
+        std::cout << "Roaming enemies move after successful moves, undo, or wait.\n"
+                  << "Looking, taking items, using items, and combat do not advance pursuit.\n"
+                  << "Terrain costs influence Dijkstra route choice; each enemy moves one edge per turn.\n";
 }
 
-
-// toLower: Return a lowercase copy of the given string (for parsing)
-std::string Game::toLower(const std::string& s) const {
-    std::string result = s;
-    std::transform(result.begin(), result.end(), result.begin(),
-                   [](unsigned char c) { return std::tolower(c); });
+std::string Game::toLower(const std::string& text) const {
+    std::string result = text;
+    std::transform(result.begin(), result.end(), result.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return result;
 }
 
-// printBanner: Display the title screen
 void Game::printBanner() const {
-    std::cout << "============================================\n"
-              << "       DUNGEON OF THE LOST\n"
-              << "       A CS202 Text Adventure\n"
-              << "============================================\n"
-              << "Type 'help' for a list of commands.\n\n";
+    std::cout << "============================================\n       Text Adventure\n"
+              << "       A Graph Algorithm Adventure\n============================================\n"
+              << "Type 'help' for commands.\n";
+    if (procedural)
+        std::cout << "Dungeon seed: " << dungeonSeed << " | Generator: " << generationAlgorithm
+                  << " | Enemy paths: " << searchAlgorithm << '\n'
+                  << "Take the sword before exploring. Find each floor's key, defeat its dragon, and escape.\n";
 }
 
-// printSep: Print a divider between turns
-void Game::printSep() const {
-    std::cout << "--------------------------------------------\n";
-}
+void Game::printSep() const { std::cout << "--------------------------------------------\n"; }
