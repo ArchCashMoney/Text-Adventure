@@ -1,4 +1,3 @@
-CS202 Final Project
 
 **Compile:** `g++ -std=c++17 main.cpp Game.cpp -o dungeon`
 **Run:** `./dungeon`
